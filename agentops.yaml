@@ -1,9 +1,9 @@
-# Ship class repository. The instructor replaces https://agentops-20261221-pcln-resource.services.ai.azure.com/ once when
-# copying the seed; each participant replaces ALIAS on their branch.
-# The pipeline sets AGENTOPS_AGENT to the version number it just deployed, and
-# the AgentOps Accelerator CLI puts that number in place of the 1 below.
+# Ship class repository. Each participant replaces pcltest on their branch.
+# The pipeline sets AGENTOPS_AGENT to the full address of the version it just
+# deployed, built from the project endpoint in class.env, and the AgentOps
+# Accelerator CLI uses it in place of the placeholder address below.
 version: 1
-agent: https://agentops-20261221-pcln-resource.services.ai.azure.com//agents/helpdesk-ALIAS/versions/1
+agent: https://set-by-the-pipeline/agents/helpdesk-pcltest/versions/1
 dataset: turns.jsonl
 protocol: responses
 execution: cloud

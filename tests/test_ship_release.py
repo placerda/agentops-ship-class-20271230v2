@@ -67,6 +67,10 @@ elif [ "$1" = "deploy" ]; then
 elif [ "$1 $2 $3" = "ai agent show" ]; then
   printf '{"agent":{"version":"%s"}}\n' "${FAKE_VERSION:-7}"
 elif [ "$1 $2 $3" = "ai agent endpoint" ] && [ "$4" = "show" ]; then
+  if [ -n "${FAKE_ENDPOINT_ERROR_JSON:-}" ] && [ ! -f deployed ]; then
+    printf '%s\n' "$FAKE_ENDPOINT_ERROR_JSON" >&2
+    exit 1
+  fi
   if [ -n "${FAKE_ENDPOINT_ERROR:-}" ] && [ ! -f deployed ]; then
     printf 'ERROR: failed to get agent "%s": request failed\\n%s\\n' "$5" "$FAKE_ENDPOINT_ERROR" >&2
     exit 3
@@ -271,22 +275,33 @@ fi
         )
 
     def test_deploy_bootstraps_only_explicit_agent_absence(self):
-        calls = self.work / "azd.txt"
-        result = self.run_script(
-            "deploy-agent.sh", "helpdesk-ALIAS",
-            env=dict(
-                self.env, AZD_ARGUMENTS_FILE=str(calls),
-                FAKE_ENDPOINT_ERROR="RESPONSE 404: 404 Not Found\nERROR CODE: AgentNotFound",
-            ),
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.strip(), "7")
-        commands = calls.read_text(encoding="utf-8").splitlines()
-        deployments = [i for i, call in enumerate(commands) if call.startswith("deploy ")]
-        updates = [i for i, call in enumerate(commands) if call.startswith("ai agent endpoint update ")]
-        self.assertEqual(len(deployments), 2)
-        self.assertLess(deployments[0], updates[0])
-        self.assertLess(updates[0], deployments[1])
+        json_error = json.dumps({
+            "type": "consoleMessage",
+            "data": {"message": (
+                '\nERROR: failed to get agent "helpdesk-ALIAS": GET https://foundry.example\n'
+                "-----\nRESPONSE 404: 404 Not Found\nERROR CODE: not_found\n-----\n"
+            )},
+        })
+        cases = {
+            "text": {"FAKE_ENDPOINT_ERROR": "RESPONSE 404: 404 Not Found\nERROR CODE: AgentNotFound"},
+            "json console message": {"FAKE_ENDPOINT_ERROR_JSON": json_error},
+        }
+        for case, overrides in cases.items():
+            with self.subTest(case=case):
+                calls = self.work / f"azd-{case.replace(' ', '-')}.txt"
+                (self.work / "deployed").unlink(missing_ok=True)
+                result = self.run_script(
+                    "deploy-agent.sh", "helpdesk-ALIAS",
+                    env=dict(self.env, AZD_ARGUMENTS_FILE=str(calls), **overrides),
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.strip(), "7")
+                commands = calls.read_text(encoding="utf-8").splitlines()
+                deployments = [i for i, call in enumerate(commands) if call.startswith("deploy ")]
+                updates = [i for i, call in enumerate(commands) if call.startswith("ai agent endpoint update ")]
+                self.assertEqual(len(deployments), 2)
+                self.assertLess(deployments[0], updates[0])
+                self.assertLess(updates[0], deployments[1])
 
     def test_deploy_pins_the_existing_stable_version_before_creating_a_candidate(self):
         calls = self.work / "azd.txt"
