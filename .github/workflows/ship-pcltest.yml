@@ -1,0 +1,169 @@
+name: Ship pcltest
+
+on:
+  push:
+    branches: [ship/pcltest]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: ship-pcltest-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AZD_AI_AGENTS_EXTENSION_VERSION: 1.0.0-beta.23
+
+jobs:
+  candidate:
+    name: 1. Deploy candidate
+    runs-on: ubuntu-latest
+    environment: dev
+    outputs:
+      version: ${{ steps.deploy.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Load the class azd environment from class.env
+        run: bash scripts/load-class-env.sh >> "$GITHUB_ENV"
+      - uses: Azure/setup-azd@v2
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+      - name: Install and identify the Foundry agents extension
+        run: |
+          azd ext install azure.ai.agents --version "$AZD_AI_AGENTS_EXTENSION_VERSION"
+          azd ai agent version
+          azd config set auth.useAzCliAuth true
+      - name: Deploy candidate
+        id: deploy
+        run: |
+          mkdir -p ship-candidate
+          version=$(bash scripts/deploy-agent.sh \
+            helpdesk-pcltest ship-candidate/candidate-version.txt \
+            ship-candidate/previous-selector.json)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Candidate identity: helpdesk-pcltest; version: $version"
+      - name: Retain candidate and rollback selector
+        uses: actions/upload-artifact@v7
+        with:
+          name: ship-candidate
+          path: |
+            ship-candidate/candidate-version.txt
+            ship-candidate/previous-selector.json
+
+  evaluate:
+    name: 2. Evaluate candidate
+    needs: candidate
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - uses: actions/checkout@v6
+      - name: Load the class azd environment from class.env
+        run: bash scripts/load-class-env.sh >> "$GITHUB_ENV"
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      - name: Install AgentOps Accelerator CLI
+        run: uv pip install --system "agentops-accelerator @ https://github.com/Azure/agentops/releases/download/v1.0.0/agentops_accelerator-1.0.0-py3-none-any.whl#sha256=7ef46dbd24790e34e518e1c6a9a92fd9e4eccf01e3d3887c602bc0b79bb249f7"
+      - name: Evaluate the exact candidate version
+        env:
+          APPLICATIONINSIGHTS_CONNECTION_STRING: ${{ secrets.APPLICATIONINSIGHTS_CONNECTION_STRING || vars.APPLICATIONINSIGHTS_CONNECTION_STRING }}
+          AGENTOPS_AGENT: ${{ env.FOUNDRY_PROJECT_ENDPOINT }}/agents/helpdesk-pcltest/versions/${{ needs.candidate.outputs.version }}
+        run: agentops eval run --config agentops.yaml
+      - name: Publish evaluation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agentops-dev-results
+          path: .agentops/results/latest
+          if-no-files-found: warn
+
+  release:
+    name: 3. Approve and promote
+    needs: [candidate, evaluate]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v6
+      - name: Load the class azd environment from class.env
+        run: bash scripts/load-class-env.sh >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v8
+        with:
+          name: ship-candidate
+      - uses: Azure/setup-azd@v2
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+      - name: Install and identify the Foundry agents extension
+        run: |
+          azd ext install azure.ai.agents --version "$AZD_AI_AGENTS_EXTENSION_VERSION"
+          azd ai agent version
+          azd config set auth.useAzCliAuth true
+          bash scripts/configure-azd.sh
+      - name: Smoke-test the exact candidate before promotion
+        run: bash scripts/smoke-test.sh helpdesk-pcltest "${{ needs.candidate.outputs.version }}"
+      - name: Promote the approved candidate
+        run: |
+          bash scripts/promote-version.sh \
+            helpdesk-pcltest "${{ needs.candidate.outputs.version }}"
+          echo "Production identity: helpdesk-pcltest; version: ${{ needs.candidate.outputs.version }}"
+
+  verify:
+    name: 4. Verify and record release
+    needs: [candidate, release]
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - uses: actions/checkout@v6
+      - name: Load the class azd environment from class.env
+        run: bash scripts/load-class-env.sh >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v8
+        with:
+          name: ship-candidate
+      - uses: Azure/setup-azd@v2
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+      - name: Install and identify the Foundry agents extension
+        run: |
+          azd ext install azure.ai.agents --version "$AZD_AI_AGENTS_EXTENSION_VERSION"
+          azd ai agent version
+          azd config set auth.useAzCliAuth true
+          bash scripts/configure-azd.sh
+      - name: Smoke-test the production route
+        env:
+          SMOKE_EVIDENCE_FILE: production-smoke-evidence.json
+        run: bash scripts/smoke-test.sh helpdesk-pcltest "${{ needs.candidate.outputs.version }}" --production-route
+      - name: Write release manifest
+        env:
+          RELEASE_PIPELINE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          bash scripts/write-release-manifest.sh \
+            helpdesk-pcltest "${{ needs.candidate.outputs.version }}" \
+            previous-selector.json \
+            production-smoke-evidence.json \
+            release-manifest.json
+          cat release-manifest.json
+      - name: Publish release manifest
+        uses: actions/upload-artifact@v7
+        with:
+          name: ship-release-manifest
+          path: |
+            release-manifest.json
+            previous-selector.json
