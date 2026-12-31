@@ -116,6 +116,45 @@ fi
             check=False,
         )
 
+    def test_class_env_from_powershell_derives_pipeline_settings(self):
+        project = (
+            "/subscriptions/sub/resourceGroups/rg-class/providers/"
+            "Microsoft.CognitiveServices/accounts/class-account/projects/class-project"
+        )
+        lines = [
+            'AGENT_OTHER_VERSION="8"',
+            'AZURE_TENANT_ID="tenant"',
+            'AZURE_SUBSCRIPTION_ID="sub"',
+            'AZURE_LOCATION="westus3"',
+            f'AZURE_AI_PROJECT_ID="{project}"',
+            'FOUNDRY_PROJECT_ENDPOINT="https://class.example/api/projects/class-project"',
+            'AZURE_AI_MODEL_DEPLOYMENT_NAME="agentops-agent"',
+        ]
+        (self.work / "class.env").write_bytes(
+            b"\xef\xbb\xbf" + "\r\n".join(lines).encode("utf-8") + b"\r\n"
+        )
+        env = {k: v for k, v in self.env.items() if not k.startswith(("AZURE_", "FOUNDRY_"))}
+        result = self.run_script("load-class-env.sh", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        settings = dict(line.split("=", 1) for line in result.stdout.splitlines())
+        self.assertEqual(settings["AZURE_TENANT_ID"], "tenant")
+        self.assertEqual(settings["AZURE_RESOURCE_GROUP"], "rg-class")
+        self.assertEqual(settings["AZURE_AI_ACCOUNT_NAME"], "class-account")
+        self.assertEqual(
+            settings["AZURE_AI_FOUNDRY_PROJECT_ENDPOINT"],
+            "https://class.example/api/projects/class-project",
+        )
+        self.assertEqual(
+            settings["AZURE_OPENAI_ENDPOINT"], "https://class-account.cognitiveservices.azure.com/"
+        )
+        self.assertEqual(settings["AZURE_OPENAI_DEPLOYMENT"], "agentops-eval")
+        self.assertNotIn("AGENT_OTHER_VERSION", settings)
+
+        (self.work / "class.env").write_text('AZURE_TENANT_ID="tenant"\n', encoding="utf-8")
+        missing = self.run_script("load-class-env.sh", env=env)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("Missing class setting: AZURE_SUBSCRIPTION_ID", missing.stderr)
+
     def test_candidate_smoke_test_pins_version_without_changing_production(self):
         self.env["AZD_ARGUMENTS_FILE"] = str(self.work / "candidate-azd-arguments.txt")
         result = self.run_script("smoke-test.sh", "helpdesk-test", "7")
