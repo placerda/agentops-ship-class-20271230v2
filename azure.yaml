@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
 
-# Ship class repository. Each participant replaces ALIAS with their own alias
+# Ship class repository. Each participant replaces pcltest with their own alias
 # on their branch. One agent identity holds the stable production version and
 # every candidate version. The endpoint selector stays pinned to the current
 # production version until evaluation and approval complete.
@@ -13,7 +13,7 @@ name: agentops-ship-class
 services:
     ai-project:
         host: azure.ai.project
-    helpdesk-ALIAS:
+    helpdesk-pcltest:
         project: src/helpdesk
         host: azure.ai.agent
         language: python
@@ -33,7 +33,7 @@ services:
                 memory: 1Gi
         description: Versioned help desk agent with a pinned production endpoint.
         kind: hosted
-        name: helpdesk-ALIAS
+        name: helpdesk-pcltest
         agentEndpoint:
             versionSelector:
                 versionSelectionRules:
